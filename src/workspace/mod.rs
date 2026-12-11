@@ -2115,6 +2115,10 @@ impl Render for Workspace {
         };
         let failed = matches!(profile.state, ProfileState::Failed(_));
         let idle = matches!(profile.state, ProfileState::Idle);
+        let unlockable = matches!(
+            &profile.state,
+            ProfileState::Failed(message) if profile.config.offers_without_locking(message)
+        );
         let status = match &profile.state {
             ProfileState::Idle => "Connection is idle.".to_string(),
             ProfileState::Connecting { .. } => {
@@ -2392,6 +2396,27 @@ impl Render for Workspace {
                         .flex_shrink_0()
                         .debug_selector(|| "reconnect-button".into())
                         .child(ui::reconnect_button("reconnect", t)),
+                )
+            })
+            .when(unlockable, |group| {
+                group.child(
+                    div()
+                        .flex_shrink_0()
+                        .debug_selector(|| "connect-without-locking".into())
+                        .child(
+                            button(
+                                "connect-without-locking",
+                                "Connect without locking",
+                                Tone::Quiet,
+                                Control::Compact,
+                                t,
+                            )
+                            .on_click(cx.listener(
+                                |workspace, _, _, cx| {
+                                    workspace.connect_without_locking(cx);
+                                },
+                            )),
+                        ),
                 )
             });
         let (sidebar_status, inline_status) = if self.sidebar_hidden {

@@ -1107,6 +1107,7 @@ impl Profile {
             // the migration to read on the next upgrade.
             editor_font_size: None,
             statement_timeout: Some(self.config.statement_timeout()),
+            without_locking: self.config.without_locking().then_some(true),
             password_command: password_command.map(|command| command.command.clone()),
             password_expires: password_command.map(|command| command.expires),
             next_query_id: Some(self.session.next_query_id),

@@ -1469,9 +1469,12 @@ pub enum ConnectionConfig {
     MySql(ServerConfig),
     MariaDb(ServerConfig),
     SqlServer(ServerConfig),
+    /// `without_locking` opens the file with no locks, for a file system that
+    /// cannot take them; see `sqlite::open_file`.
     Sqlite {
         path: String,
         statement_timeout: u32,
+        without_locking: bool,
     },
     Turso {
         path: String,
@@ -1758,8 +1761,9 @@ impl ConnectionConfig {
             Engine::ClickHouse => server_from_url(url, "ClickHouse").map(Self::ClickHouse),
             Engine::Sqlite => sqlite::path_from_url(url).map(|path| Self::Sqlite {
                 path,
-                // A URL has nowhere to say it; the form is where it is set.
+                // A URL has nowhere to say either; the form is where they are set.
                 statement_timeout: 0,
+                without_locking: false,
             }),
             Engine::Turso => sqlite::path_from_url(url).map(|path| Self::Turso {
                 path,
@@ -1771,6 +1775,34 @@ impl ConnectionConfig {
                 Err("Snowflake has no connection URL. Fill the fields in instead.".to_string())
             }
             Engine::Generic => Err(GENERIC_REFUSAL.to_string()),
+        }
+    }
+
+    /// Whether the profile opens its file without locks.
+    pub fn without_locking(&self) -> bool {
+        matches!(
+            self,
+            Self::Sqlite {
+                without_locking: true,
+                ..
+            }
+        )
+    }
+
+    /// Whether a connect that failed with `failure` would get past it by
+    /// opening the file without locks: the file's lock was refused, on a
+    /// profile that takes locks.
+    pub fn offers_without_locking(&self, failure: &str) -> bool {
+        !self.without_locking() && self.target().offers_without_locking(failure)
+    }
+
+    /// Opens the file without locks from now on, where the profile has one.
+    pub fn stop_locking(&mut self) {
+        if let Self::Sqlite {
+            without_locking, ..
+        } = self
+        {
+            *without_locking = true;
         }
     }
 
@@ -1977,7 +2009,9 @@ impl Connection {
             ConnectionConfig::Sqlite {
                 path,
                 statement_timeout,
-            } => sqlite::Connection::open(&path, statement_timeout).map(Self::Sqlite),
+                without_locking,
+            } => sqlite::Connection::open(&path, statement_timeout, without_locking)
+                .map(Self::Sqlite),
             ConnectionConfig::Turso {
                 path,
                 statement_timeout,
@@ -2331,10 +2365,12 @@ impl Connection {
     /// transaction spanning its submissions holds nobody else's statements and
     /// a Cancel on it stops only the import's. Dropping it ends the session,
     /// and the server rolls back whatever it left open. Snowflake and MongoDB
-    /// keep no session to hold apart, so it is this one.
+    /// keep no session to hold apart, and SQLite without locking keeps to one,
+    /// so it is this one.
     pub fn apart(&self) -> Result<Self, DbError> {
         match self {
             Self::Snowflake(_) | Self::MongoDb(_) => Ok(self.clone()),
+            Self::Sqlite(connection) if connection.keeps_one_session() => Ok(self.clone()),
             Self::ClickHouse(connection) => Ok(Self::ClickHouse(connection.apart())),
             Self::Postgres(connection) => connection.alongside().map(Self::Postgres),
             Self::MySql(connection) => connection.alongside().map(Self::MySql),
@@ -6561,7 +6597,8 @@ mod tests {
             ConnectionConfig::from_url("sqlite:///tmp/dbdelve.db").unwrap(),
             ConnectionConfig::Sqlite {
                 path: "/tmp/dbdelve.db".into(),
-                statement_timeout: 0
+                statement_timeout: 0,
+                without_locking: false,
             }
         );
 
@@ -6583,7 +6620,8 @@ mod tests {
         assert!(
             ConnectionConfig::Sqlite {
                 path: "/tmp/dbdelve.db".into(),
-                statement_timeout: 0
+                statement_timeout: 0,
+                without_locking: false,
             }
             .server()
             .is_none()
@@ -6600,7 +6638,8 @@ mod tests {
         assert_eq!(
             ConnectionConfig::Sqlite {
                 path: "/tmp/dbdelve.db".into(),
-                statement_timeout: 0
+                statement_timeout: 0,
+                without_locking: false,
             }
             .endpoint(),
             "/tmp/dbdelve.db"
@@ -6664,7 +6703,8 @@ mod tests {
         assert!(stored.needs_reconnect(&ConnectionConfig::MySql(stored.server().unwrap().clone())));
         assert!(stored.needs_reconnect(&ConnectionConfig::Sqlite {
             path: "/tmp/dbdelve.db".into(),
-            statement_timeout: 0
+            statement_timeout: 0,
+            without_locking: false,
         }));
     }
 
@@ -6775,6 +6815,7 @@ mod tests {
         let file = |path: &str, statement_timeout| ConnectionConfig::Sqlite {
             path: path.into(),
             statement_timeout,
+            without_locking: false,
         };
         assert!(!file("/tmp/a.db", 0).retargets(&file("/tmp/a.db", 30)));
         assert!(file("/tmp/a.db", 0).retargets(&file("/tmp/b.db", 0)));
@@ -8306,6 +8347,61 @@ mod tests {
         }
     }
 
+    /// Without locks a second session on the file could not see this one's
+    /// writes, so what asks for one gets this one: a temporary table, which
+    /// only its own session sees, is there on both.
+    #[test]
+    fn a_file_opened_without_locking_keeps_to_one_session() {
+        let path =
+            std::env::temp_dir().join(format!("dbdelve-one-session-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        rusqlite::Connection::open(&path).expect("the file is creatable");
+        let config = ConnectionConfig::Sqlite {
+            path: path.display().to_string(),
+            statement_timeout: 0,
+            without_locking: true,
+        };
+        let connection = Connection::open(config).expect("it opens");
+        let cancel = CancelToken::default();
+        connection
+            .query(
+                "CREATE TEMP TABLE mine (n INTEGER)",
+                &cancel,
+                Fetch::default(),
+            )
+            .unwrap();
+
+        let apart = connection.apart().expect("it is this session");
+        assert!(
+            apart
+                .query("SELECT * FROM mine", &cancel, Fetch::default())
+                .is_ok()
+        );
+        let beside =
+            connection.query_alongside("SELECT * FROM mine", &cancel, Fetch::default(), false);
+        assert!(beside.is_ok(), "{beside:?}");
+    }
+
+    #[test]
+    fn only_a_refused_lock_on_a_locking_file_offers_to_open_without_locks() {
+        let file = |without_locking| ConnectionConfig::Sqlite {
+            path: "/tmp/app.db".into(),
+            statement_timeout: 0,
+            without_locking,
+        };
+        let refused = sqlite::lock_refusal(std::path::Path::new("/tmp/app.db")).message;
+        assert!(file(false).offers_without_locking(&refused));
+        assert!(!file(true).offers_without_locking(&refused));
+        assert!(!file(false).offers_without_locking("database is locked"));
+        assert!(
+            !ConnectionConfig::Turso {
+                path: "/tmp/app.db".into(),
+                statement_timeout: 0,
+            }
+            .offers_without_locking(&refused)
+        );
+    }
+
     /// The script is the user's session's: every session the driver opens
     /// beside theirs replays it, and a connection opened from the config alone
     /// never sees it.
@@ -8320,6 +8416,7 @@ mod tests {
         let config = ConnectionConfig::Sqlite {
             path: path.display().to_string(),
             statement_timeout: 0,
+            without_locking: false,
         };
         let cache_size = |connection: &Connection| {
             let result = connection

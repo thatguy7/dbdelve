@@ -167,6 +167,7 @@ user = ""
 engine = "sqlite"
 path = "/Users/ada/data/app.sqlite"
 statement_timeout = 10
+without_locking = true
 next_query_id = 1
 
 [[profiles.open_queries]]

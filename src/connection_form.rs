@@ -110,6 +110,8 @@ pub(crate) struct ConnectionForm {
     /// The host is a DNS name listing the servers, where
     /// `Engine::resolves_srv`.
     pub(crate) srv: bool,
+    /// Open the file with no locks, where `Target::opens_without_locking`.
+    pub(crate) without_locking: bool,
     /// The profile's login database, which the form does not show and keeps
     /// as it was.
     pub(crate) login_database: Option<String>,
@@ -682,6 +684,7 @@ impl ConnectionForm {
             options,
             service,
             srv: mongo.is_some_and(|mongo| mongo.srv),
+            without_locking: config.is_some_and(ConnectionConfig::without_locking),
             login_database: mongo.and_then(|mongo| mongo.login_database.clone()),
             time_zone,
             properties,
@@ -871,6 +874,7 @@ impl ConnectionForm {
             Engine::Sqlite => ConnectionConfig::Sqlite {
                 path: file()?,
                 statement_timeout,
+                without_locking: self.without_locking,
             },
             Engine::Turso => ConnectionConfig::Turso {
                 path: file()?,
@@ -2595,7 +2599,8 @@ mod tests {
             password_to_persist(
                 &ConnectionConfig::Sqlite {
                     path: "/tmp/dbdelve.db".to_string(),
-                    statement_timeout: 0
+                    statement_timeout: 0,
+                    without_locking: false,
                 },
                 Origin::Form
             ),

@@ -26,6 +26,7 @@ const FAKE: EngineSpec = EngineSpec {
     takes_service: false,
     takes_startup_script: false,
     keeps_alive: false,
+    opens_without_locking: false,
     driver_properties: &[],
     resolves_srv: false,
     system_databases: &[],

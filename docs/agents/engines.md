@@ -480,6 +480,29 @@ Decided, and not to be re-litigated:
   TRANSACTION READ ONLY`, ClickHouse `readonly=2` on each request. So on the
   other four, Read-only refuses a statement `sql::classify` cannot
   read rather than offering to run it once (`Engine::holds_read_only`).
+- **A SQLite connect takes the file's lock before it reports connected.**
+  Opening takes none, so a file that cannot be locked (a network share, a
+  folder shared from a virtual machine) used to connect and then fail its first
+  read. `sqlite::Connection::open` reads `PRAGMA schema_version` first. A busy
+  answer, after rusqlite's 5-second busy timeout, fails the connect with
+  `lock_refusal`'s message, the one failure that offers to open without locks:
+  **Connect without locking** in the status bar, **Test without locking** in
+  the form (`ConnectionConfig::offers_without_locking`).
+  A "locked" error later on never offers it: there it usually means another
+  writer, the worst moment to stop locking.
+- **A SQLite profile may open its file without locks** (`without_locking`,
+  off by default and set only by the user, through the form's switch or that
+  button; nothing is inferred from the path, `AGENTS.md` hard rule 3). It opens
+  through SQLite's own no-lock VFS (`win32-none`, `unix-none`) and then sets
+  `locking_mode = EXCLUSIVE`. The VFS skips the database file's locks but not a
+  WAL database's `-shm` locks, which fail on the same file systems; exclusive
+  mode keeps the WAL index in heap memory and never opens `-shm`. Not
+  `nolock=1`: it needs URI parsing, which `open_file` keeps off, and SQLite
+  refuses WAL under it, so a WAL database fails as before. Such a connection
+  keeps to one session: `alongside` refuses, so `query_alongside` waits its
+  turn on the profile's session, and `apart` hands that session back, as
+  Snowflake's does. An import's transaction therefore spans whatever the user
+  runs while it is open.
 - **Snowflake has no session, because it is spoken to over its SQL REST API.**
   It publishes no Rust driver. Each submission is one HTTPS request, so nothing
   set in one run reaches the next, an open transaction included. The API does

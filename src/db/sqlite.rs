@@ -90,6 +90,10 @@ pub struct Connection {
     statement_timeout: Option<Duration>,
     /// The file, for [`Self::alongside`] to open again; `None` in memory.
     path: Option<String>,
+    /// Opened through [`NO_LOCK_VFS`], which nothing else's locks reach, so a
+    /// second session on the file could not see this one's writes:
+    /// [`Self::alongside`] refuses, and everything waits on this session.
+    without_locking: bool,
     /// The statements the profile's gated startup script came to, replayed on
     /// every session opened beside this one. Empty until
     /// [`Self::with_startup`] sets it.
@@ -97,7 +101,11 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn open(path: &str, statement_timeout: u32) -> Result<Self, DbError> {
+    pub fn open(
+        path: &str,
+        statement_timeout: u32,
+        without_locking: bool,
+    ) -> Result<Self, DbError> {
         let path = crate::store::home_expanded(path);
         if !path.exists() {
             return Err(plain_error(format!(
@@ -105,8 +113,24 @@ impl Connection {
                 path.display()
             )));
         }
-
-        Ok(Self::wrap(open_file(&path)?, statement_timeout))
+        let connection = open_file(&path, without_locking)?;
+        // Opening takes no lock, so a file that cannot be locked would look
+        // connected and fail on its first read. This read takes the lock now,
+        // so it fails here, where `cannot_lock` can say what to do about it.
+        connection
+            .query_row("PRAGMA schema_version", [], |_| Ok(()))
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DatabaseBusy) => lock_refusal(&path),
+                _ => plain_error(format!(
+                    "Cannot open {}: {}",
+                    path.display(),
+                    describe(&error)
+                )),
+            })?;
+        Ok(Self {
+            without_locking,
+            ..Self::wrap(connection, statement_timeout)
+        })
     }
 
     fn wrap(connection: rusqlite::Connection, statement_timeout: u32) -> Self {
@@ -120,6 +144,7 @@ impl Connection {
                 .filter(|path| !path.is_empty())
                 .map(str::to_string),
             connection: Arc::new(Mutex::new(connection)),
+            without_locking: false,
         }
     }
 
@@ -129,7 +154,12 @@ impl Connection {
         let path = self.path.as_deref().ok_or_else(|| {
             plain_error("An in-memory database cannot be opened a second time.".into())
         })?;
-        let connection = open_file(std::path::Path::new(path))?;
+        if self.without_locking {
+            return Err(plain_error(
+                "This connection does not lock its file, so it keeps to one session.".into(),
+            ));
+        }
+        let connection = open_file(std::path::Path::new(path), false)?;
         let beside = Self {
             interrupt: Arc::new(connection.get_interrupt_handle()),
             connection: Arc::new(Mutex::new(connection)),
@@ -137,6 +167,11 @@ impl Connection {
         };
         beside.replay()?;
         Ok(beside)
+    }
+
+    /// Whether every session asked for is this one: see `without_locking`.
+    pub fn keeps_one_session(&self) -> bool {
+        self.without_locking
     }
 
     /// Runs `statements` now, in the order written, and keeps them for every
@@ -1429,19 +1464,62 @@ fn query_error(error: &rusqlite::Error, submission: &str) -> DbError {
 ///
 /// `SQLITE_OPEN_URI` is off for the same reason: the path came out of the URL
 /// already, and leaving URI parsing on would make a path containing `?` mean
-/// something other than itself.
-fn open_file(path: &std::path::Path) -> Result<rusqlite::Connection, DbError> {
-    rusqlite::Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| {
+/// something other than itself. It is also why `without_locking` picks a VFS
+/// rather than SQLite's `nolock=1`, which in any case refuses a WAL database.
+///
+/// Without locking, the session is also put in exclusive locking mode. The
+/// no-lock VFS skips the database file's locks but not those on a WAL
+/// database's `-shm` file, which fail on the same file systems; in exclusive
+/// mode SQLite keeps the WAL index in its own memory and never opens `-shm`.
+fn open_file(
+    path: &std::path::Path,
+    without_locking: bool,
+) -> Result<rusqlite::Connection, DbError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let refused = |error: rusqlite::Error| {
         plain_error(format!(
             "Cannot open {}: {}",
             path.display(),
             describe(&error)
         ))
-    })
+    };
+    if !without_locking {
+        return rusqlite::Connection::open_with_flags(path, flags).map_err(refused);
+    }
+    let connection =
+        rusqlite::Connection::open_with_flags_and_vfs(path, flags, NO_LOCK_VFS).map_err(refused)?;
+    connection
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE")
+        .map_err(refused)?;
+    Ok(connection)
+}
+
+/// SQLite's built-in VFS that takes no file locks, on this platform.
+const NO_LOCK_VFS: &str = if cfg!(windows) {
+    "win32-none"
+} else {
+    "unix-none"
+};
+
+/// The sentence [`lock_refusal`] ends on, which [`cannot_lock`] looks for.
+const UNLOCKABLE: &str = "or it is on a file system that does not support locking, \
+                          such as a network share or a folder shared from a virtual machine.";
+
+/// Why a connect failed when its first read could not take the file's lock.
+pub(super) fn lock_refusal(path: &std::path::Path) -> DbError {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    plain_error(format!(
+        "Cannot lock {name}. Another program may be using it, {UNLOCKABLE}"
+    ))
+}
+
+/// Whether a connect failed for want of the file's lock, as [`Connection::open`]
+/// reports it.
+pub(super) fn cannot_lock(failure: &str) -> bool {
+    failure.ends_with(UNLOCKABLE)
 }
 
 /// One submission run on a session already held: the statements, stepped as
@@ -2578,7 +2656,7 @@ RETURNING n
     /// `dev/sqlite/001-dbdelve-demo.sql`.
     fn live() -> Connection {
         let path = std::env::var("dbdelve_SQLITE_PATH").expect("dbdelve_SQLITE_PATH is required");
-        Connection::open(&path, 0).expect("connection should open")
+        Connection::open(&path, 0, false).expect("connection should open")
     }
 
     fn names(result: &QueryResult) -> Vec<&str> {
@@ -2675,12 +2753,109 @@ CREATE TRIGGER accounts_touch AFTER INSERT ON Accounts BEGIN SELECT 1; END;"
         assert!(path_from_url("sqlite:///tmp/%zz.db").is_err());
     }
 
+    /// A file of its own under the temp directory, gone first.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("dbdelve-{name}-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        path
+    }
+
+    #[test]
+    fn a_file_whose_lock_is_refused_fails_at_connect_and_opens_without_locking() {
+        let path = scratch("lock-refused");
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder
+            .execute_batch(
+                "CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1);
+                 PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;",
+            )
+            .unwrap();
+        let path = path.to_str().unwrap();
+
+        let Err(error) = Connection::open(path, 0, false) else {
+            panic!("a file another session holds exclusively must fail at connect");
+        };
+        assert!(cannot_lock(&error.message), "{}", error.message);
+        assert!(
+            error
+                .message
+                .starts_with("Cannot lock dbdelve-lock-refused-")
+        );
+
+        let connection = Connection::open(path, 0, true).expect("no lock is asked for");
+        let count = connection
+            .query("SELECT count(*) FROM t", Fetch::default())
+            .unwrap();
+        assert_eq!(count.rows, vec![vec![Some("1".to_string())]]);
+    }
+
+    #[test]
+    fn a_wal_database_reads_and_writes_without_locking() {
+        let path = scratch("wal-unlocked");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (1);",
+            )
+            .unwrap();
+
+        let connection = Connection::open(path.to_str().unwrap(), 0, true).unwrap();
+        connection
+            .query("INSERT INTO t VALUES (2)", Fetch::default())
+            .expect("the write should go through");
+        let count = connection
+            .query("SELECT count(*) FROM t", Fetch::default())
+            .unwrap();
+        assert_eq!(count.rows, vec![vec![Some("2".to_string())]]);
+    }
+
+    #[test]
+    fn without_locking_a_session_beside_is_refused() {
+        let path = scratch("one-session");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (n INTEGER)")
+            .unwrap();
+        let path = path.to_str().unwrap();
+
+        assert!(
+            Connection::open(path, 0, true)
+                .unwrap()
+                .alongside()
+                .is_err()
+        );
+        assert!(
+            Connection::open(path, 0, false)
+                .unwrap()
+                .alongside()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_database_fails_at_connect() {
+        let path = scratch("not-a-database");
+        std::fs::write(&path, "id,name\n1,Ada\n".repeat(64)).unwrap();
+
+        let Err(error) = Connection::open(path.to_str().unwrap(), 0, false) else {
+            panic!("a text file must not connect");
+        };
+        assert!(
+            error.message.contains("not a database"),
+            "{}",
+            error.message
+        );
+        assert!(!cannot_lock(&error.message));
+    }
+
     #[test]
     fn opening_a_path_that_is_not_there_names_it_and_creates_nothing() {
         let path = std::env::temp_dir().join("dbdelve-absent-database.db");
         let _ = std::fs::remove_file(&path);
 
-        let Err(error) = Connection::open(path.to_str().unwrap(), 0) else {
+        let Err(error) = Connection::open(path.to_str().unwrap(), 0, false) else {
             panic!("opening a path that is not there must fail");
         };
 
@@ -3673,6 +3848,7 @@ CREATE TRIGGER accounts_touch AFTER INSERT ON Accounts BEGIN SELECT 1; END;"
             connection: crate::db::Connection::open(crate::db::ConnectionConfig::Sqlite {
                 path,
                 statement_timeout: 0,
+                without_locking: false,
             })
             .expect("connection should open"),
             target: crate::db::Target::built_in(Engine::Sqlite),

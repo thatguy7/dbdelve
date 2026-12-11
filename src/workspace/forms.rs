@@ -260,17 +260,39 @@ impl Workspace {
             // transport, so those fields are absent rather than present and
             // inert. A disabled field still reads as something the
             // connection has.
-            Fields::File => connection.push(
-                field_row(
-                    "path",
-                    "Database file",
-                    &form.path,
-                    mono_field(&form.path),
-                    t,
-                )
-                .child(browse_button("browse-path", &form.path, t, cx))
-                .into_any_element(),
-            ),
+            Fields::File => {
+                connection.push(
+                    field_row(
+                        "path",
+                        "Database file",
+                        &form.path,
+                        mono_field(&form.path),
+                        t,
+                    )
+                    .child(browse_button("browse-path", &form.path, t, cx))
+                    .into_any_element(),
+                );
+                if form.target().opens_without_locking() {
+                    connection.push(
+                        ui::option_row(
+                            "Don't lock the database file",
+                            Some(WITHOUT_LOCKING.into()),
+                            ui::switch("without-locking", form.without_locking, t).on_click(
+                                cx.listener(|workspace, _, _, cx| {
+                                    if let Some(form) = &mut workspace.form {
+                                        form.without_locking = !form.without_locking;
+                                        form.error = None;
+                                        form.test = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                            t,
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
             // No encryption row: the transport is HTTPS and always verified,
             // so there is no choice to show. No password either; the key
             // file is the credential.
@@ -1083,6 +1105,12 @@ impl Workspace {
         } else {
             "Connect"
         };
+        let unlockable = !form.without_locking
+            && matches!(
+                &form.test,
+                Some(ConnectionTest::Failed(message))
+                    if form.target().offers_without_locking(message)
+            );
         div()
             .flex_shrink_0()
             .flex()
@@ -1123,7 +1151,27 @@ impl Workspace {
                                     })
                                     .children(ui::lines(&text)),
                             )
-                    })),
+                    }))
+                    .when(unlockable, |status| {
+                        status.child(
+                            button(
+                                "test-without-locking",
+                                "Test without locking",
+                                Tone::Quiet,
+                                Control::Compact,
+                                t,
+                            )
+                            .flex_shrink_0()
+                            .on_click(cx.listener(
+                                |workspace, event, window, cx| {
+                                    if let Some(form) = &mut workspace.form {
+                                        form.without_locking = true;
+                                    }
+                                    workspace.test_connection(event, window, cx);
+                                },
+                            )),
+                        )
+                    }),
             )
             .child(
                 button("cancel", "Cancel", Tone::Quiet, Control::Standard, t)
@@ -5234,6 +5282,11 @@ pub(super) fn explorer_drawn(profile: &Profile) -> bool {
         || !profile.listed_files().is_empty()
         || profile.shortcuts != Shortcuts::default()
 }
+
+/// What the switch that opens a file without locks says about itself.
+const WITHOUT_LOCKING: &str = "For network shares and other file systems that do not support \
+                               locking. Another program writing to the file at the same time can \
+                               corrupt it.";
 
 /// What the form's footer says beside Test: a Help command's notice while it
 /// lasts, then the form's error, then the last test.

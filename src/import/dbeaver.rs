@@ -228,6 +228,7 @@ fn import(
                 })
                 .ok_or("it has no database file")?,
             statement_timeout: 0,
+            without_locking: false,
         },
         Target::Server(engine) => {
             let login = credentials.and_then(|credentials| credentials.get("#connection"));
@@ -831,6 +832,7 @@ mod tests {
         let sqlite = |path: &str| ConnectionConfig::Sqlite {
             path: path.into(),
             statement_timeout: 0,
+            without_locking: false,
         };
         assert_eq!(
             file(json!({ "database": "/data/app.db" })),

@@ -32373,6 +32373,37 @@ fn an_idle_profile_shows_the_reconnect_button(cx: &mut TestAppContext) {
     });
 }
 
+/// A file whose lock is refused fails to connect and offers to open it without
+/// locks; taking the offer connects, and the profile keeps it.
+#[gpui::test]
+fn a_refused_lock_offers_to_connect_without_locking(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite_holding(cx, BIRDS);
+        settle(cx);
+        assert!(cx.debug_bounds("connect-without-locking").is_none());
+        let directory = store::dbdelve_directory().unwrap();
+        let holder = rusqlite::Connection::open(directory.join("e2e.db")).unwrap();
+        holder
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+
+        workspace.update(cx, |workspace, cx| {
+            let index = workspace.active.expect("a profile is in front");
+            workspace.reconnect(index, cx);
+        });
+        settle(cx);
+        assert_eq!(state_of(&workspace, cx, "e2e"), "failed");
+        click_selector(cx, "connect-without-locking");
+
+        assert_eq!(state_of(&workspace, cx, "e2e"), "connected");
+        assert!(cx.debug_bounds("connect-without-locking").is_none());
+        let saved = std::fs::read_to_string(directory.join("profiles.toml")).unwrap();
+        assert!(saved.contains("without_locking = true"), "{saved}");
+        drop(holder);
+        quit(workspace, cx);
+    });
+}
+
 /// SQLite opens a transaction at a `SAVEPOINT`, so the update after it is
 /// still to be released or rolled back: an idle close would drop it.
 #[gpui::test]

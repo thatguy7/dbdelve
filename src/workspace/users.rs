@@ -1656,6 +1656,7 @@ mod tests {
         let connection = Connection::open(ConnectionConfig::Sqlite {
             path: path.display().to_string(),
             statement_timeout: 0,
+            without_locking: false,
         })
         .unwrap();
         let run = |session: &Connection, sql: &str| {
@@ -1697,6 +1698,7 @@ mod tests {
         let connection = Connection::open(ConnectionConfig::Sqlite {
             path: path.display().to_string(),
             statement_timeout: 0,
+            without_locking: false,
         })
         .unwrap();
         let side = RolesSide::default();

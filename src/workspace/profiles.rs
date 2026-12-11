@@ -716,6 +716,7 @@ impl Workspace {
             super::welcome::Recognised::File(_) => Ok(ConnectionConfig::Sqlite {
                 path: text.to_string(),
                 statement_timeout: 0,
+                without_locking: false,
             }),
             _ => ConnectionConfig::from_url(text),
         };
@@ -1546,6 +1547,20 @@ impl Workspace {
         };
         mark_objects_stale(profile);
         self.begin_connect(index, cx);
+    }
+
+    /// The way past a connect that could not lock its file: the profile opens
+    /// it without locks from now on, saved as the form's switch would save it.
+    pub(crate) fn connect_without_locking(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.active else {
+            return;
+        };
+        let Some(profile) = self.profiles.get_mut(index) else {
+            return;
+        };
+        profile.config.stop_locking();
+        self.remember_profiles(cx);
+        self.reconnect(index, cx);
     }
 
     pub(crate) fn refresh_connection(
@@ -4338,6 +4353,7 @@ fn stored_config(
         Engine::Sqlite => ConnectionConfig::Sqlite {
             path: stored.path.clone().unwrap_or_default(),
             statement_timeout: stored.statement_timeout.unwrap_or_default(),
+            without_locking: stored.without_locking.unwrap_or_default(),
         },
         Engine::Turso => ConnectionConfig::Turso {
             path: stored.path.clone().unwrap_or_default(),
