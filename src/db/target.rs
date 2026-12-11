@@ -170,6 +170,18 @@ impl Target {
         self.driver == Driver::BuiltIn && self.engine.spec().keeps_alive
     }
 
+    /// Whether a profile can open its file without locks: DBDelve's own
+    /// driver picks the VFS, and a plugin's process opens what it opens.
+    pub fn opens_without_locking(self) -> bool {
+        self.driver == Driver::BuiltIn && self.engine.spec().opens_without_locking
+    }
+
+    /// Whether a connect that failed with `failure` could not lock the file,
+    /// which opening it without locks would get past.
+    pub fn offers_without_locking(self, failure: &str) -> bool {
+        self.opens_without_locking() && super::sqlite::cannot_lock(failure)
+    }
+
     /// The driver properties a profile can set: DBDelve's own driver maps each
     /// to the one field it names, and a plugin's process takes none.
     pub fn driver_properties(self) -> &'static [Property] {

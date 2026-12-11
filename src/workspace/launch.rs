@@ -119,6 +119,7 @@ pub(crate) fn opening<'a>(
         Some(Engine::Sqlite) => Opening::Create(ConnectionConfig::Sqlite {
             path: spelled.to_string(),
             statement_timeout: 0,
+            without_locking: false,
         }),
         // DuckDB trims the path it opens, so this name would open another
         // file, or none.
@@ -365,6 +366,7 @@ mod tests {
         ConnectionConfig::Sqlite {
             path: path.to_str().unwrap().to_string(),
             statement_timeout: 0,
+            without_locking: false,
         }
     }
 
@@ -485,6 +487,7 @@ mod tests {
         let lite = ConnectionConfig::Sqlite {
             path: padded,
             statement_timeout: 0,
+            without_locking: false,
         };
         assert!(matches!(opening_of(&duck, &[lite]), Opening::Create(_)));
     }

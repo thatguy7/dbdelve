@@ -384,6 +384,7 @@ fn import(name: String, row: &Row) -> Result<Imported, String> {
                 .ok_or("it has no database file")?
                 .clone(),
             statement_timeout: 0,
+            without_locking: false,
         },
         Target::Server(engine, tls) => {
             if row.host.is_empty() {
@@ -1160,6 +1161,7 @@ mod tests {
         let sqlite = |path: &str| ConnectionConfig::Sqlite {
             path: path.into(),
             statement_timeout: 0,
+            without_locking: false,
         };
         assert_eq!(
             path(json!({ "DatabasePath": "/data/app.db" })),

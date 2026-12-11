@@ -1753,6 +1753,7 @@ mod tests {
         let connection = Connection::open(ConnectionConfig::Sqlite {
             path: database.display().to_string(),
             statement_timeout: 0,
+            without_locking: false,
         })
         .unwrap();
         let rows = 150_000;
@@ -1823,6 +1824,7 @@ mod tests {
         let connection = Connection::open(ConnectionConfig::Sqlite {
             path: database.display().to_string(),
             statement_timeout: 0,
+            without_locking: false,
         })
         .unwrap();
         let knows_nothing = |target: &InsertTarget, format| {
@@ -1862,6 +1864,7 @@ mod tests {
                 _ => ConnectionConfig::Sqlite {
                     path,
                     statement_timeout: 0,
+                    without_locking: false,
                 },
             })
             .unwrap();
@@ -1910,6 +1913,7 @@ mod tests {
         let connection = Connection::open(ConnectionConfig::Sqlite {
             path: database.display().to_string(),
             statement_timeout: 0,
+            without_locking: false,
         })
         .unwrap();
         let cancel = CancelToken::default();

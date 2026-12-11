@@ -157,6 +157,7 @@ maria MariaDb(
 lite Sqlite {
     path: "/Users/ada/data/app.sqlite",
     statement_timeout: 10,
+    without_locking: true,
 }
 turso Turso {
     path: "/Users/ada/data/edge.db",

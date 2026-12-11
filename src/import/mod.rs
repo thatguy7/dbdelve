@@ -339,6 +339,7 @@ mod tests {
             ConnectionConfig::Sqlite {
                 path: "/data/app.db".into(),
                 statement_timeout: 0,
+                without_locking: false,
             },
         ];
         let mut different_password = postgres("db.example.com", Some(5432), "app", "alice");
@@ -372,6 +373,7 @@ mod tests {
             &ConnectionConfig::Sqlite {
                 path: "/data/app.db".into(),
                 statement_timeout: 30,
+                without_locking: false,
             }
         ));
 
@@ -398,6 +400,7 @@ mod tests {
             &ConnectionConfig::Sqlite {
                 path: "/data/other.db".into(),
                 statement_timeout: 0,
+                without_locking: false,
             }
         ));
     }

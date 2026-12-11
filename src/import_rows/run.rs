@@ -857,6 +857,7 @@ mod tests {
         let sqlite = Connection::open(ConnectionConfig::Sqlite {
             path: var("dbdelve_SQLITE_PATH"),
             statement_timeout: 0,
+            without_locking: false,
         });
         live_round_trip(sqlite.unwrap(), Engine::Sqlite, "main");
     }

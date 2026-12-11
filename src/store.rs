@@ -120,6 +120,11 @@ pub struct StoredProfile {
     /// no limit is exactly what it was running with.
     #[serde(default)]
     pub statement_timeout: Option<u32>,
+    /// A SQLite profile that opens its file without locks. Left out unless
+    /// set, so every other profile is written as it always was; a build
+    /// without the key drops it on its next save, and the file is locked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_locking: Option<bool>,
     /// The command a login runs for its password, as typed, and for how many
     /// seconds its output is reused (absent or 0: every login runs it). Both
     /// absent for a profile without one. The output is never written anywhere.
@@ -3790,6 +3795,7 @@ user = "shayan"
                 service: None,
                 editor_font_size: None,
                 statement_timeout: Some(30),
+                without_locking: None,
                 password_command: None,
                 password_expires: None,
                 next_query_id: Some(1),
@@ -3865,6 +3871,7 @@ user = "shayan"
             service: None,
             editor_font_size: Some(16.0),
             statement_timeout: Some(30),
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(7),
@@ -4028,6 +4035,7 @@ open_objects = []
             service: None,
             editor_font_size: None,
             statement_timeout: None,
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(0),
@@ -5164,6 +5172,7 @@ folder = "Hot"
             service: None,
             editor_font_size: None,
             statement_timeout: None,
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(0),
@@ -5266,6 +5275,7 @@ folder = "Hot"
             service: None,
             editor_font_size: Some(14.0),
             statement_timeout: None,
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(7),
@@ -5354,6 +5364,7 @@ folder = "Hot"
             service: None,
             editor_font_size: None,
             statement_timeout: Some(60),
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(1),
@@ -5488,6 +5499,7 @@ open_objects = []
             service: None,
             editor_font_size: None,
             statement_timeout: Some(30),
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(7),
@@ -5654,6 +5666,7 @@ open_objects = []
                     service: None,
                     editor_font_size: None,
                     statement_timeout: Some(30),
+                    without_locking: None,
                     password_command: None,
                     password_expires: None,
                     next_query_id: Some(2),
@@ -5709,6 +5722,7 @@ open_objects = []
                     service: None,
                     editor_font_size: None,
                     statement_timeout: None,
+                    without_locking: None,
                     password_command: None,
                     password_expires: None,
                     next_query_id: None,
@@ -6615,6 +6629,7 @@ active = true
             service: None,
             editor_font_size: Some(15.0),
             statement_timeout: Some(30),
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(7),
@@ -7275,6 +7290,7 @@ name = \"accounts\"
             service: None,
             editor_font_size: None,
             statement_timeout: None,
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(0),
@@ -7419,6 +7435,7 @@ name = \"accounts\"
             service: None,
             editor_font_size: None,
             statement_timeout: None,
+            without_locking: None,
             password_command: None,
             password_expires: None,
             next_query_id: Some(0),
